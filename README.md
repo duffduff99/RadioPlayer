@@ -208,7 +208,10 @@ it whenever the library fits on the local disk.
 
 Without the mirror, the engine reads the share directly and the bridge keeps
 a random ~2 GB of it on local disk as an emergency folder (`emergency_*` in
-the config), played while the share is unreachable.
+the config), played while the share is unreachable. While it plays, songs
+from the selected playlist's folders come first, so a Christmas playlist
+stays Christmas music as long as the copy holds some. For outages to go
+unnoticed entirely, turn the mirror on.
 
 ### Notes
 
@@ -450,7 +453,7 @@ yet: Debian's Liquidsoap is built without the Stereo Tool plugin.
 |---|---|
 | Selected playlist empty or unreadable | Plays the whole library (source `all`); "Playing fallback" turns on |
 | SMB server down or network lost, **mirror on** | Nothing: the engine plays the local copy; the mirror updates when the share is back |
-| SMB server down or network lost, mirror off | Soft mount fails reads within seconds instead of hanging; plays the **emergency folder** (local disk) and returns automatically when the share is back |
+| SMB server down or network lost, mirror off | Soft mount fails reads within seconds instead of hanging; plays the **emergency folder** (local disk), preferring the selected playlist's songs; while on fallback the engine re-reads the folders every minute, so it returns within about a minute of the share coming back |
 | Share down at boot | Automount retries on access; with the mirror on, the local copy plays regardless |
 | No local music at all (first start, before the first sync or emergency copy finishes) | Silence, the last resort. Check the bridge log |
 | USB sound card unplugged or re-attached | Engine exits and is restarted until it can open the card again |
