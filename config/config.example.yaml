@@ -69,6 +69,18 @@ music:
   # Skip a song that contains this many seconds of silence (hidden tracks).
   max_blank_seconds: 10
 
+  # Keep songs from coming back too soon. Each playlist already plays every
+  # song once before reshuffling; this also covers the reshuffle, engine
+  # restarts and switching playlists, and spaces out different recordings
+  # of the same song ("Grown-Up Christmas List" by two artists). Titles
+  # match ignoring case, punctuation and anything in brackets, such as
+  # "(Remastered)"; untagged files use their file name. Counted in songs
+  # (60 is about 4 hours) and capped at half the playlist's size, so small
+  # playlists still play. 0 turns a rule off.
+  spacing:
+    songs: 60     # songs in between before the same file plays again
+    titles: 30    # ... before the same title plays again, by any artist
+
 output:
   # alsa: sound card. (dummy / wav are for testing.)
   type: alsa
