@@ -66,11 +66,63 @@ def tag(name, s) =
 end
 
 # Track leveling: each song gets one fixed gain from its ReplayGain, read
-# from tags or measured when the song is loaded (decoding the file at up to
-# 50x real time, while the previous song plays). Boosts are capped so quiet
-# songs aren't pushed into the limiter.
+# from tags or measured when the song is first queued. Boosts are capped so
+# quiet songs aren't pushed into the limiter.
+#
+# Measuring decodes the whole file, and Liquidsoap runs all its threads on
+# one core, so the stock enable_replaygain_metadata() (which measures every
+# time a song is queued, often twice, as fast as it can) competes with the
+# audio and can make it fall behind on a slow CPU. Instead: measure each
+# file once, at 10x real time (a 4-minute song takes ~24 s while the
+# previous one plays), and keep the result in rp_gains_file across restarts.
+gains = ref([])
+
+def gains_load() =
+  lines = try
+    string.split(separator="\n", file.contents(rp_gains_file))
+  catch _ do
+    []
+  end
+  def parse(l) =
+    p = string.split(separator="\t", l)
+    if list.length(p) == 2 then [(list.nth(p, 0), list.nth(p, 1))] else [] end
+  end
+  gains := list.flatten(list.map(parse, lines))
+  log.important(label="leveling", "#{list.length(gains())} measured songs remembered")
+end
+
+def gain_metadata(~metadata=_, file_name) =
+  tags = file.metadata(exclude=decoder.metadata.reentrant(), file_name)
+  g = metadata.replaygain(tags)
+  if g != null() then
+    [("replaygain_track_gain", "#{null.get(g)} dB")]
+  else
+    known = list.assoc(default="", file_name, gains())
+    if known != "" then
+      [("replaygain_track_gain", known)]
+    else
+      t = time()
+      g = file.replaygain.compute(ratio=10., file_name)
+      if g != null() then
+        v = "#{null.get(g)} dB"
+        gains := (file_name, v)::gains()
+        try
+          file.write(append=true, data="#{file_name}\t#{v}\n", rp_gains_file)
+        catch _ do
+          ()
+        end
+        log.info(label="leveling", "Measured #{path.basename(file_name)}: #{v} (#{time() - t} s)")
+        [("replaygain_track_gain", v)]
+      else
+        []
+      end
+    end
+  end
+end
+
 if rp_leveling == "track" then
-  enable_replaygain_metadata()
+  gains_load()
+  decoder.metadata.add(reentrant=true, "replaygain_track_gain", gain_metadata)
 end
 
 def track_gain(s) =
@@ -173,7 +225,9 @@ def spacing_check(size) =
     # it as "queued" would block it once the share is back.
     if spacing_keep <= 0 or not file.exists(uri) then true else
       title = try
-        list.assoc(default="", "title", file.metadata(uri))
+        # Tags only: without the exclude, reading metadata would also run
+        # the (reentrant) loudness measurement on every candidate.
+        list.assoc(default="", "title", file.metadata(exclude=decoder.metadata.reentrant(), uri))
       catch _ do
         ""
       end

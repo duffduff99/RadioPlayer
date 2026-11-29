@@ -162,7 +162,7 @@ DEFAULTS: dict[str, Any] = {
         "preemphasis_us": 75,
         # How song levels are evened out:
         #   track: each song at one fixed gain from its ReplayGain (tags, or
-        #          measured when the song loads); no level riding inside a song
+        #          measured once and remembered); no level riding inside a song
         #   agc:   slow automatic gain control that rides the level
         #   none:  songs play at their mastered level
         #   auto:  track on PCs/servers, agc on ARM boards (measuring every
@@ -254,6 +254,10 @@ class Config:
     @property
     def generated_liq(self) -> Path:
         return self.state_dir / "generated.liq"
+
+    @property
+    def gains_file(self) -> Path:
+        return self.state_dir / "gains.tsv"
 
     @property
     def history_file(self) -> Path:

@@ -362,8 +362,9 @@ Order of the chain, and why each stage is there:
 
 1. **Song leveling** (`leveling`), so quiet 1970s masters and loud modern
    masters come out similar. On servers (`auto` → `track`) each song plays
-   at one fixed gain from its ReplayGain, read from tags or measured when
-   the song loads, capped at +`track_gain_max_db`; nothing rides the level
+   at one fixed gain from its ReplayGain, read from tags or measured the
+   first time the song is queued (then remembered, so each song is measured
+   once), capped at +`track_gain_max_db`; nothing rides the level
    inside a song. On a Raspberry Pi (`auto` → `agc`) a slow AGC (10 s up,
    1 s down) toward `agc_target_db` does it instead; it holds its gain
    during silence and fades, so it won't boost hiss, but it audibly
