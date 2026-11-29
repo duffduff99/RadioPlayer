@@ -87,6 +87,8 @@ def test_unreachable_share_uses_cache_then_all(tmp_path, library):
     ({"processing": {"presets": {"x": {"limiter_drive": 20}}}}, "limiter_drive"),
     ({"music": {"playlists": [{"name": "A #{x}", "folder": "a"}]}}, "unsupported"),
     ({"music": {"playlists": [{"name": "A"}]}}, "folder"),
+    ({"music": {"spacing": {"titles": -1}}}, "spacing.titles"),
+    ({"music": {"spacing": {"songs": 2.5}}}, "spacing.songs"),
     ({"music": {"playlists": [{"name": "A", "folder": "a"}, {"name": "a", "folder": "b"}]}}, "duplicate"),
 ])
 def test_validation(tmp_path, bad, msg):
@@ -317,6 +319,15 @@ def test_mono_modulator_profile(tmp_path, library):
     assert cfg["output"]["mono"] is False
     from radioplayer.config import MODULATOR_PROFILES
     assert MODULATOR_PROFILES["zfmsm-mono"]["output"] == {"mono": True}  # not consumed by load()
+
+
+def test_song_spacing(tmp_path, library):
+    cfg = write_config(tmp_path, base(tmp_path, library))
+    text = render(cfg, resolve_playlists(cfg), {})
+    assert "rp_spacing_song = 60" in text and "rp_spacing_title = 30" in text
+    assert 'rp_history_file = "' in text and "history.tsv" in text
+    cfg = write_config(tmp_path, base(tmp_path, library, spacing={"songs": 0}))
+    assert cfg["music"]["spacing"] == {"songs": 0, "titles": 30}
 
 
 def test_no_correction_by_default(tmp_path, library):

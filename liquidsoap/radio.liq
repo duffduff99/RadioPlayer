@@ -93,9 +93,119 @@ end
 # Tracks with long silence (hidden tracks, long fade tails) are skipped.
 reloaders = ref([])
 
+# Song spacing. "randomize" alone starts a fresh shuffle at every reload
+# and engine restart, so a song can come right back; and different
+# recordings of the same song are different files. So the engine keeps a
+# list of the songs it played (rp_history_file, kept across restarts) and
+# passes over a candidate if the same file is among the last
+# rp_spacing_song songs played, or the same title (by any artist) among the
+# last rp_spacing_title. Both are capped at half the folder's size, so a
+# small folder always has songs that qualify.
+spacing_history = ref([])   # newest first: [(file, title key)]
+# Songs picked but not yet started (each playlist queues its next song in
+# advance), with the time they were picked: they count as played for 15
+# minutes but aren't saved, since a queued song may never play.
+spacing_pending = ref([])
+spacing_keep = max(rp_spacing_song, rp_spacing_title)
+spacing_max_skips = 50
+audio_ext = ["mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav", "wma", "aif", "aiff"]
+
+# "Happy Xmas (War Is Over) [Remastered]" -> "happyxmas". Untagged files use
+# the file name, minus a leading track number and an "Artist - " prefix.
+def title_key(title, uri) =
+  t = if title != "" then title else
+    parts = string.split(separator=" - ", path.remove_extension(path.basename(uri)))
+    r/^[0-9]+[ ._-]*/.replace(fun (_) -> "", list.last(default="", parts))
+  end
+  t = string.case(lower=true, t)
+  t = r/\([^)]*\)|\[[^\]]*\]/g.replace(fun (_) -> "", t)
+  r/[^a-z0-9]/g.replace(fun (_) -> "", t)
+end
+
+def spacing_save() =
+  try
+    file.write(data=string.concat(list.map(fun (e) -> "#{fst(e)}\t#{snd(e)}\n", list.rev(spacing_history()))),
+               rp_history_file)
+  catch err do
+    log.important(label="spacing", "Could not write #{rp_history_file}: #{err}")
+  end
+end
+
+# Called when a song starts playing.
+def spacing_played(uri, title) =
+  if spacing_keep > 0 and uri != "" then
+    spacing_pending := list.filter(fun (e) -> fst(snd(e)) != uri, spacing_pending())
+    spacing_history := list.prefix(spacing_keep, (uri, title_key(title, uri))::spacing_history())
+    spacing_save()
+  end
+end
+
+def spacing_load() =
+  lines = try
+    string.split(separator="\n", file.contents(rp_history_file))
+  catch _ do
+    []
+  end
+  def parse(l) =
+    p = string.split(separator="\t", l)
+    if list.length(p) == 2 then [(list.nth(p, 0), list.nth(p, 1))] else [] end
+  end
+  spacing_history := list.prefix(spacing_keep, list.rev(list.flatten(list.map(parse, lines))))
+  log.important(label="spacing", "Remembering the last #{list.length(spacing_history())} songs played")
+end
+if spacing_keep > 0 then spacing_load() end
+
+def count_audio_files(dir) =
+  files = try file.ls(recursive=true, dir) catch _ do [] end
+  def is_audio(f) =
+    list.mem(string.case(lower=true, file.extension(leading_dot=false, f)), audio_ext)
+  end
+  list.length(list.filter(is_audio, files))
+end
+
+# check_next for one folder; size() is the folder's number of songs.
+def spacing_check(size) =
+  skips = ref(0)
+  fun (r) -> begin
+    if spacing_keep <= 0 then true else
+      uri = request.uri(r)
+      title = try
+        list.assoc(default="", "title", file.metadata(uri))
+      catch _ do
+        ""
+      end
+      key = title_key(title, uri)
+      t = time()
+      spacing_pending := list.filter(fun (e) -> t - fst(e) < 900., spacing_pending())
+      half = size() / 2
+      recent_songs = list.prefix(min(rp_spacing_song, half), spacing_history())
+      recent_titles = list.prefix(min(rp_spacing_title, half), spacing_history())
+      pending = list.map(snd, spacing_pending())
+      too_soon = list.exists(fun (e) -> fst(e) == uri, recent_songs)
+        or (key != "" and list.exists(fun (e) -> snd(e) == key, recent_titles))
+        or list.exists(fun (e) -> fst(e) == uri or (key != "" and snd(e) == key), pending)
+      if too_soon and skips() < spacing_max_skips then
+        skips := skips() + 1
+        log.info(label="spacing", "Passing over #{path.basename(uri)}: played recently")
+        false
+      else
+        if too_soon then
+          log.important(label="spacing", "Nothing qualifies; playing #{path.basename(uri)} anyway")
+        end
+        skips := 0
+        spacing_pending := list.append(spacing_pending(), [(t, (uri, key))])
+        true
+      end
+    end
+  end
+end
+
 def folder(id, path) =
+  size = ref(if spacing_keep > 0 then count_audio_files(path) else 0 end)
   s = playlist(
     id=id,
+    check_next=spacing_check(size),
+    on_reload=fun (_) -> if spacing_keep > 0 then size := count_audio_files(path) end,
     mode="randomize",
     reload_mode="seconds",
     reload=rp_reload_seconds,
@@ -456,6 +566,7 @@ thread.run(delay=5., every=1., watchdog)
 now = ref({title = "", artist = "", album = "", filename = "", source = ""})
 
 def on_meta(m) =
+  if m["filename"] != now().filename then spacing_played(m["filename"], m["title"]) end
   now := {
     title = m["title"],
     artist = m["artist"],

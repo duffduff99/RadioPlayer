@@ -261,6 +261,14 @@ changes the playlist list, which restarts the engine: **a few seconds of
 silence on air.** Without the mirror, new files are found within
 `reload_minutes` and folder changes need Rescan.
 
+**Song spacing.** Each playlist plays every song once before reshuffling.
+On top of that the engine remembers what it played (in the state volume,
+so it survives restarts and playlist switches) and passes over a song that
+was among the last 60 played (about 4 hours), or that has the same title as
+one of the last 30, whoever sings it. Set the numbers with `music.spacing`
+in `config.yaml`. Both are capped at half the playlist's size, so a small
+playlist still has songs that qualify.
+
 Combine folders into one playlist in `config.yaml`:
 
 ```yaml

@@ -125,6 +125,15 @@ DEFAULTS: dict[str, Any] = {
         "reload_minutes": 60,
         "fallback_to_all": True,
         "max_blank_seconds": 10,
+        # Keep songs from coming back too soon, also across the hourly
+        # reshuffle and engine restarts: at least `songs` other songs before
+        # the same file plays again, and `titles` before the same title (by
+        # any artist, ignoring "(Remastered)" and the like). Capped at half
+        # the playlist's size. 0 = off.
+        "spacing": {
+            "songs": 60,
+            "titles": 30,
+        },
     },
     "output": {
         "type": "alsa",
@@ -245,6 +254,10 @@ class Config:
     @property
     def generated_liq(self) -> Path:
         return self.state_dir / "generated.liq"
+
+    @property
+    def history_file(self) -> Path:
+        return self.state_dir / "history.tsv"
 
     @property
     def state_file(self) -> Path:
@@ -394,6 +407,10 @@ def load(path: Path | str | None = None) -> Config:
         raise ConfigError("processing.track_gain_max_db must be between 0 and 20")
     if not -20 <= proc["track_gain_offset_db"] <= 20:
         raise ConfigError("processing.track_gain_offset_db must be between -20 and 20")
+    for key in ("songs", "titles"):
+        v = raw["music"]["spacing"][key]
+        if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 5000:
+            raise ConfigError(f"music.spacing.{key} must be a whole number of songs from 0 (off) to 5000")
     if not isinstance(raw["output"]["mono"], bool):
         raise ConfigError("output.mono must be true or false")
     if not isinstance(proc["preemphasis_us"], (int, float)) or not 0 <= proc["preemphasis_us"] <= 150:
