@@ -66,11 +66,63 @@ def tag(name, s) =
 end
 
 # Track leveling: each song gets one fixed gain from its ReplayGain, read
-# from tags or measured when the song is loaded (decoding the file at up to
-# 50x real time, while the previous song plays). Boosts are capped so quiet
-# songs aren't pushed into the limiter.
+# from tags or measured when the song is first queued. Boosts are capped so
+# quiet songs aren't pushed into the limiter.
+#
+# Measuring decodes the whole file, and Liquidsoap runs all its threads on
+# one core, so the stock enable_replaygain_metadata() (which measures every
+# time a song is queued, often twice, as fast as it can) competes with the
+# audio and can make it fall behind on a slow CPU. Instead: measure each
+# file once, at 10x real time (a 4-minute song takes ~24 s while the
+# previous one plays), and keep the result in rp_gains_file across restarts.
+gains = ref([])
+
+def gains_load() =
+  lines = try
+    string.split(separator="\n", file.contents(rp_gains_file))
+  catch _ do
+    []
+  end
+  def parse(l) =
+    p = string.split(separator="\t", l)
+    if list.length(p) == 2 then [(list.nth(p, 0), list.nth(p, 1))] else [] end
+  end
+  gains := list.flatten(list.map(parse, lines))
+  log.important(label="leveling", "#{list.length(gains())} measured songs remembered")
+end
+
+def gain_metadata(~metadata=_, file_name) =
+  tags = file.metadata(exclude=decoder.metadata.reentrant(), file_name)
+  g = metadata.replaygain(tags)
+  if g != null() then
+    [("replaygain_track_gain", "#{null.get(g)} dB")]
+  else
+    known = list.assoc(default="", file_name, gains())
+    if known != "" then
+      [("replaygain_track_gain", known)]
+    else
+      t = time()
+      g = file.replaygain.compute(ratio=10., file_name)
+      if g != null() then
+        v = "#{null.get(g)} dB"
+        gains := (file_name, v)::gains()
+        try
+          file.write(append=true, data="#{file_name}\t#{v}\n", rp_gains_file)
+        catch _ do
+          ()
+        end
+        log.info(label="leveling", "Measured #{path.basename(file_name)}: #{v} (#{time() - t} s)")
+        [("replaygain_track_gain", v)]
+      else
+        []
+      end
+    end
+  end
+end
+
 if rp_leveling == "track" then
-  enable_replaygain_metadata()
+  gains_load()
+  decoder.metadata.add(reentrant=true, "replaygain_track_gain", gain_metadata)
 end
 
 def track_gain(s) =
@@ -102,9 +154,10 @@ reloaders = ref([])
 # last rp_spacing_title. Both are capped at half the folder's size, so a
 # small folder always has songs that qualify.
 spacing_history = ref([])   # newest first: [(file, title key)]
-# Songs picked but not yet started (each playlist queues its next song in
-# advance), with the time they were picked: they count as played for 15
-# minutes but aren't saved, since a queued song may never play.
+# Songs just picked (each playlist queues its next song as the current one
+# starts), with the time they were picked: they count as played for 2
+# minutes, so two playlists can't queue the same song at once, but aren't
+# saved, since a queued song may never play.
 spacing_pending = ref([])
 spacing_keep = max(rp_spacing_song, rp_spacing_title)
 spacing_max_skips = 50
@@ -167,16 +220,20 @@ end
 def spacing_check(size) =
   skips = ref(0)
   fun (r) -> begin
-    if spacing_keep <= 0 then true else
-      uri = request.uri(r)
+    uri = request.uri(r)
+    # A missing file (share down) is left to the playlist to fail; holding
+    # it as "queued" would block it once the share is back.
+    if spacing_keep <= 0 or not file.exists(uri) then true else
       title = try
-        list.assoc(default="", "title", file.metadata(uri))
+        # Tags only: without the exclude, reading metadata would also run
+        # the (reentrant) loudness measurement on every candidate.
+        list.assoc(default="", "title", file.metadata(exclude=decoder.metadata.reentrant(), uri))
       catch _ do
         ""
       end
       key = title_key(title, uri)
       t = time()
-      spacing_pending := list.filter(fun (e) -> t - fst(e) < 900., spacing_pending())
+      spacing_pending := list.filter(fun (e) -> t - fst(e) < 120., spacing_pending())
       half = size() / 2
       recent_songs = list.prefix(min(rp_spacing_song, half), spacing_history())
       recent_titles = list.prefix(min(rp_spacing_title, half), spacing_history())
@@ -190,7 +247,7 @@ def spacing_check(size) =
         false
       else
         if too_soon then
-          log.important(label="spacing", "Nothing qualifies; playing #{path.basename(uri)} anyway")
+          log.info(label="spacing", "Nothing qualifies; playing #{path.basename(uri)} anyway")
         end
         skips := 0
         spacing_pending := list.append(spacing_pending(), [(t, (uri, key))])
@@ -200,11 +257,57 @@ def spacing_check(size) =
   end
 end
 
-def folder(id, path) =
+# The emergency folder holds a sample of the whole library, each file named
+# after its top-level folder ("Christmas__song.mp3"). While it is on air,
+# songs from the selected playlist's folders are preferred, so a share
+# outage doesn't turn the Christmas playlist into a mix of everything.
+def top_folder(f) =
+  n = string.length(rp_music_root)
+  rel = if string.length(f) > n + 1 and string.contains(prefix="#{rp_music_root}/", f) then
+    string.sub(f, start=n + 1, length=string.length(f) - n - 1)
+  else
+    ""
+  end
+  list.hd(default="", string.split(separator="/", rel))
+end
+
+def emergency_wanted() =
+  tops = list.map(top_folder, list.assoc(default=[], current_playlist(), rp_playlists))
+  # A playlist of the whole library (All Music) wants everything.
+  if list.mem("", tops) then [] else tops end
+end
+
+def emergency_matches(wanted, name) =
+  wanted == [] or list.exists(fun (t) -> string.contains(prefix="#{t}__", name), wanted)
+end
+
+def emergency_check(size) =
+  spacing = spacing_check(size)
+  skips = ref(0)
+  fun (r) -> begin
+    wanted = emergency_wanted()
+    if emergency_matches(wanted, path.basename(request.uri(r))) then
+      skips := 0
+      spacing(r)
+    else
+      files = try file.ls(rp_emergency_dir) catch _ do [] end
+      if skips() < 500 and list.exists(fun (f) -> emergency_matches(wanted, path.basename(f)), files) then
+        skips := skips() + 1
+        false
+      else
+        # Nothing from this playlist was copied: play anything.
+        skips := 0
+        spacing(r)
+      end
+    end
+  end
+end
+
+def folder(~emergency=false, id, path) =
   size = ref(if spacing_keep > 0 then count_audio_files(path) else 0 end)
   s = playlist(
     id=id,
-    check_next=spacing_check(size),
+    check_next=if emergency then emergency_check(size) else spacing_check(size) end,
     on_reload=fun (_) -> if spacing_keep > 0 then size := count_audio_files(path) end,
     mode="randomize",
     reload_mode="seconds",
@@ -244,10 +347,20 @@ selected = switch(
 
 chain = [selected]
 chain = if rp_fallback_to_all then list.append(chain, [tag("all", folder("all", rp_music_root))]) else chain end
-chain = list.append(chain, [tag("emergency", folder("emergency", rp_emergency_dir))])
+chain = list.append(chain, [tag("emergency", folder(emergency=true, "emergency", rp_emergency_dir))])
 
 music = fallback(id="music", track_sensitive=false, chain)
 music_fallback = music
+
+# Recover from a share outage. Folders re-read while the share was down come
+# back empty, and would stay that way until the hourly reload: while the
+# selected playlist has nothing to play, re-read every folder each minute.
+thread.run(delay=60., every=60., fun () -> begin
+  if not selected.is_ready() then
+    log.important(label="radioplayer", "Selected playlist has nothing to play; re-reading folders")
+    list.iter(fun (f) -> f(), reloaders())
+  end
+end)
 
 music = if rp_crossfade > 0. then
   crossfade(duration=rp_crossfade, fade_in=rp_crossfade, fade_out=rp_crossfade, music)

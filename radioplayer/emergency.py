@@ -51,8 +51,11 @@ def refresh(cfg: Config, max_mb: int) -> int:
             continue
         if total + size > budget:
             continue
-        # Flatten into one folder; prefix with the parent to avoid name clashes.
-        name = f"{f.parent.name}__{f.name}" if f.parent != root else f.name
+        # Flatten into one folder, naming each file after its path from the
+        # library root ("Christmas__Album__song.mp3"). The engine reads the
+        # top-level folder from the name to prefer the selected playlist's
+        # songs while the emergency folder is on air.
+        name = "__".join(f.relative_to(root).parts)
         if name in chosen:
             continue
         chosen[name] = f

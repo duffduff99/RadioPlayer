@@ -156,7 +156,8 @@ processing:
   # How song levels are evened out, so quiet 1970s masters and loud modern
   # ones come out similar:
   #   track  each song plays at one fixed gain, from its ReplayGain tags or
-  #          measured when it loads (~1 s of CPU per song). Nothing rides
+  #          measured the first time it is queued (decoding it at 10x real
+  #          time) and remembered in the state volume. Nothing rides
   #          the level inside a song, so quiet intros and breakdowns stay
   #          quiet, as mastered.
   #   agc    slow automatic gain control (10 s up, 1 s down) toward
