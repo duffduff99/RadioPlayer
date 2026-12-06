@@ -386,3 +386,14 @@ def test_auto_leveling_on_liquidsoap_22(tmp_path, library):
     assert 'rp_leveling = "track"' in render(cfg, resolve_playlists(cfg), {}, (2, 3))
     cfg = write_config(tmp_path, {**base(tmp_path, library), "processing": {"leveling": "track"}})
     assert 'rp_leveling = "track"' in render(cfg, resolve_playlists(cfg), {}, (2, 2))
+
+
+def test_emergency_names_carry_the_top_folder(tmp_path, library):
+    from radioplayer import emergency
+    (library / "Christmas" / "Album").mkdir()
+    (library / "Christmas" / "Album" / "01 Song.mp3").write_bytes(b"x")
+    (library / "Christmas" / "Carol.mp3").write_bytes(b"x")
+    cfg = write_config(tmp_path, base(tmp_path, library, emergency_dir=str(tmp_path / "em")))
+    assert emergency.refresh(cfg, max_mb=10) == 3
+    names = sorted(p.name for p in (tmp_path / "em").iterdir())
+    assert names == ["Christmas__Album__01 Song.mp3", "Christmas__Carol.mp3", "loose.mp3"]
